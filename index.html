@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Gesture Calculator</title>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+
+body {
+    background:#111;
+    display:flex;
+    justify-content:center;
+    align-items:center;
+    height:100vh;
+    overflow:hidden;
+    font-family:Arial, sans-serif;
+}
+
+.container {
+    position:relative;
+    width:min(90vw, 1280px);
+    aspect-ratio:16/9;
+}
+
+canvas {
+    width:100%;
+    height:100%;
+    border-radius:15px;
+    display:block;
+    background:black;
+}
+
+.display {
+    position:absolute;
+    top:20px;
+    left:50%;
+    transform:translateX(-50%);
+    width:300px;
+    height:55px;
+    background:rgba(0,0,0,0.85);
+    color:#00ff66;
+    font-size:1.8rem;
+    text-align:right;
+    padding:8px 15px;
+    border-radius:10px;
+    border:2px solid #444;
+}
+</style>
+</head>
+
+<body>
+<div class="container">
+    <video class="input_video" hidden></video>
+    <canvas class="output_canvas"></canvas>
+    <div class="display" id="calc-display">0</div>
+</div>
+
+<script>
+const videoElement = document.querySelector('.input_video');
+const canvasElement = document.querySelector('.output_canvas');
+const canvasCtx = canvasElement.getContext('2d');
+const displayElement = document.getElementById('calc-display');
+
+canvasElement.width = 1280;
+canvasElement.height = 720;
+
+let currentInput = "";
+let isPinching = false;
+let smoothX = 0;
+let smoothY = 0;
+let activeButton = null;
+
+const buttons = [
+    { label:'7', x:450, y:200 },
+    { label:'8', x:550, y:200 },
+    { label:'9', x:650, y:200 },
+    { label:'/', x:750, y:200 },
+
+    { label:'4', x:450, y:300 },
+    { label:'5', x:550, y:300 },
+    { label:'6', x:650, y:300 },
+    { label:'*', x:750, y:300 },
+
+    { label:'1', x:450, y:400 },
+    { label:'2', x:550, y:400 },
+    { label:'3', x:650, y:400 },
+    { label:'-', x:750, y:400 },
+
+    { label:'0', x:450, y:500 },
+    { label:'C', x:550, y:500 },
+    { label:'=', x:650, y:500 },
+    { label:'+', x:750, y:500 }
+];
+
+function drawButtons() {
+    buttons.forEach(btn=>{
+        canvasCtx.fillStyle = activeButton===btn ?
+            "rgba(0,255,0,0.4)" :
+            "rgba(255,255,255,0.15)";
+        canvasCtx.strokeStyle="white";
+        canvasCtx.lineWidth=2;
+
+        canvasCtx.fillRect(btn.x,btn.y,80,80);
+        canvasCtx.strokeRect(btn.x,btn.y,80,80);
+
+        canvasCtx.fillStyle="white";
+        canvasCtx.font="28px Arial";
+        canvasCtx.fillText(btn.label,btn.x+30,btn.y+50);
+    });
+}
+
+function safeEvaluate(expression){
+    if(!/^[0-9+\-*/.() ]+$/.test(expression)) return "Error";
+    try{
+        return Function('"use strict";return('+expression+')')().toString();
+    }catch{
+        return "Error";
+    }
+}
+
+function handleInput(label){
+    if(label==="="){
+        currentInput=safeEvaluate(currentInput);
+    }else if(label==="C"){
+        currentInput="";
+    }else{
+        currentInput+=label;
+    }
+    displayElement.innerText=currentInput||"0";
+}
+
+function onResults(results){
+    canvasCtx.save();
+    canvasCtx.clearRect(0,0,1280,720);
+
+    canvasCtx.translate(1280,0);
+    canvasCtx.scale(-1,1);
+    canvasCtx.drawImage(results.image,0,0,1280,720);
+    canvasCtx.restore();
+
+    drawButtons();
+    activeButton=null;
+
+    if(results.multiHandLandmarks?.length>0){
+        const landmarks=results.multiHandLandmarks[0];
+        if(landmarks?.length===21){
+
+            const indexTip=landmarks[8];
+            const thumbTip=landmarks[4];
+
+            let x=(1-indexTip.x)*1280;
+            let y=indexTip.y*720;
+
+            smoothX=smoothX*0.7+x*0.3;
+            smoothY=smoothY*0.7+y*0.3;
+
+            canvasCtx.fillStyle="red";
+            canvasCtx.beginPath();
+            canvasCtx.arc(smoothX,smoothY,12,0,2*Math.PI);
+            canvasCtx.fill();
+
+            const dist=Math.hypot(
+                indexTip.x-thumbTip.x,
+                indexTip.y-thumbTip.y
+            );
+
+            if(dist<0.05 && !isPinching){
+                isPinching=true;
+
+                buttons.forEach(btn=>{
+                    if(
+                        smoothX>btn.x &&
+                        smoothX<btn.x+80 &&
+                        smoothY>btn.y &&
+                        smoothY<btn.y+80
+                    ){
+                        activeButton=btn;
+                        handleInput(btn.label);
+                    }
+                });
+            }
+
+            if(dist>0.07){
+                isPinching=false;
+            }
+        }
+    }
+}
+
+const hands=new Hands({
+    locateFile:file=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+});
+
+hands.setOptions({
+    maxNumHands:1,
+    modelComplexity:1,
+    minDetectionConfidence:0.7,
+    minTrackingConfidence:0.7
+});
+
+hands.onResults(onResults);
+
+const camera=new Camera(videoElement,{
+    onFrame:async()=>{
+        try{
+            await hands.send({image:videoElement});
+        }catch{}
+    },
+    width:1280,
+    height:720
+});
+
+camera.start();
+</script>
+</body>
+</html>
